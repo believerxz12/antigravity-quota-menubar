@@ -12,7 +12,7 @@ A lightweight, native macOS menu bar app written in pure Swift (AppKit) that dis
 - **100% Official Data Source**: Queries the official `agy usage --json` CLI locally. No UI injection, no Electron remote debugging flags, no binary patching, no telemetry, and zero extra token consumption.
 - **Native macOS Design (~230 KB)**: Pure Swift + AppKit (`LSUIElement`, no Dock icon), Retina vector progress ring, automatic Dark/Light mode adaptation, and native vibrancy dropdown cards with progress bars and reset countdowns.
 - **Customizable**:
-  - **Menu Bar Styles**: `5h + 7d` (default: concentric double ring + `5h 93.6% · 7d 96.6%`), `All Groups` (`G 93.6/96.6% · C 100/100%`), `Minimal` (single lowest `%`), or `Icon Only` (concentric double ring: outer = 5h, inner = 7d).
+  - **Menu Bar Styles**: `Stacked 5h / 7d` (default, ultra-compact ~56pt width for MacBook Notch screens), `Stacked All Groups` (`G` on top, `C` on bottom), `Single-Line Wide` (`5h 93.6% · 7d 96.6%` for external monitors), `Minimal` (single `%`), or `Icon Only` (concentric double ring: outer = 5h, inner = 7d).
   - **Refresh Intervals**: `30s`, `60s` (default), `2m`, or Manual only.
   - **Login Auto-Start**: One-click toggle for the macOS user LaunchAgent.
 
