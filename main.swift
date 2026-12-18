@@ -34,9 +34,10 @@ struct AgyQuotaBucket: Decodable {
 }
 
 enum DisplayStyle: String {
-    case compact = "compact"     // [ring] 94%
-    case dual = "dual"           // [ring] G 94% · C 100%
-    case iconOnly = "icon_only"  // [ring]
+    case compact = "compact"     // [ring] 5h 93.6% · 7d 96.6%
+    case dual = "dual"           // [ring] G 93.6/96.6% · C 100/100%
+    case minimal = "minimal"     // [ring] 93.6%
+    case iconOnly = "icon_only"  // [double ring]
 }
 
 // MARK: - Formatting & Color Helpers
@@ -108,31 +109,69 @@ func formatResetCountdown(_ iso: String?) -> String {
     }
 }
 
-func drawProgressRingImage(fraction: Double, color: NSColor, size: CGFloat = 15) -> NSImage {
+func drawDoubleProgressRingImage(
+    outerFraction: Double,
+    outerColor: NSColor,
+    innerFraction: Double?,
+    innerColor: NSColor?,
+    size: CGFloat = 16
+) -> NSImage {
     let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-        let lineWidth: CGFloat = 2.3
-        let inset = lineWidth / 2 + 0.8
         let center = NSPoint(x: rect.midX, y: rect.midY)
-        let radius = (min(rect.width, rect.height) / 2) - inset
 
-        // Track ring
-        let track = NSBezierPath()
-        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360, clockwise: false)
-        track.lineWidth = lineWidth
-        NSColor.labelColor.withAlphaComponent(0.22).setStroke()
-        track.stroke()
+        // Outer ring (5h limit)
+        let outerWidth: CGFloat = 2.0
+        let outerRadius = (min(rect.width, rect.height) / 2) - (outerWidth / 2) - 0.5
 
-        // Progress arc (clockwise from 12 o'clock)
-        let clamped = max(0.0, min(1.0, fraction))
-        if clamped > 0.005 {
-            let startAngle: CGFloat = 90
-            let endAngle: CGFloat = 90 - CGFloat(clamped * 360.0)
+        let outerTrack = NSBezierPath()
+        outerTrack.appendArc(withCenter: center, radius: outerRadius, startAngle: 0, endAngle: 360, clockwise: false)
+        outerTrack.lineWidth = outerWidth
+        NSColor.labelColor.withAlphaComponent(0.20).setStroke()
+        outerTrack.stroke()
+
+        let clampedOuter = max(0.0, min(1.0, outerFraction))
+        if clampedOuter > 0.005 {
             let arc = NSBezierPath()
-            arc.appendArc(withCenter: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: true)
-            arc.lineWidth = lineWidth
+            arc.appendArc(
+                withCenter: center,
+                radius: outerRadius,
+                startAngle: 90,
+                endAngle: 90 - CGFloat(clampedOuter * 360.0),
+                clockwise: true
+            )
+            arc.lineWidth = outerWidth
             arc.lineCapStyle = .round
-            color.setStroke()
+            outerColor.setStroke()
             arc.stroke()
+        }
+
+        // Inner ring (weekly limit)
+        if let innerFrac = innerFraction, let inColor = innerColor {
+            let innerWidth: CGFloat = 1.9
+            let innerRadius = outerRadius - 3.0
+            if innerRadius > 1.5 {
+                let innerTrack = NSBezierPath()
+                innerTrack.appendArc(withCenter: center, radius: innerRadius, startAngle: 0, endAngle: 360, clockwise: false)
+                innerTrack.lineWidth = innerWidth
+                NSColor.labelColor.withAlphaComponent(0.18).setStroke()
+                innerTrack.stroke()
+
+                let clampedInner = max(0.0, min(1.0, innerFrac))
+                if clampedInner > 0.005 {
+                    let innerArc = NSBezierPath()
+                    innerArc.appendArc(
+                        withCenter: center,
+                        radius: innerRadius,
+                        startAngle: 90,
+                        endAngle: 90 - CGFloat(clampedInner * 360.0),
+                        clockwise: true
+                    )
+                    innerArc.lineWidth = innerWidth
+                    innerArc.lineCapStyle = .round
+                    inColor.setStroke()
+                    innerArc.stroke()
+                }
+            }
         }
         return true
     }
@@ -477,63 +516,95 @@ final class QuotaBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     // MARK: - Status Bar Rendering
 
-    private func primaryFractionAndLabel() -> (Double, String) {
+    private func windowFractions(_ grp: AgyQuotaGroup?) -> (fiveH: Double?, weekly: Double?) {
+        guard let g = grp, !g.buckets.isEmpty else { return (nil, nil) }
+        let fiveH = g.buckets.first { $0.window == "5h" }?.remaining_fraction
+        let weekly = g.buckets.first { $0.window == "weekly" }?.remaining_fraction
+        return (fiveH, weekly)
+    }
+
+    private func formatNumberOnly(_ percent: Double) -> String {
+        let clamped = max(0.0, min(100.0, percent))
+        let rounded = (clamped * 10).rounded() / 10
+        if rounded == rounded.rounded() {
+            return String(format: "%.0f", rounded)
+        }
+        return String(format: "%.1f", rounded)
+    }
+
+    private func statusBarDisplayState() -> (outerFrac: Double, innerFrac: Double?, text: String) {
         if groups.isEmpty {
-            return (1.0, isFetching ? "…" : (lastError != nil ? "!" : "—"))
+            return (1.0, 1.0, isFetching ? " …" : (lastError != nil ? " !" : " —"))
         }
 
-        // Find Gemini group and Claude/GPT group
         let gemini = groups.first { $0.name.lowercased().contains("gemini") } ?? groups.first
         let other = groups.first { !$0.name.lowercased().contains("gemini") }
 
-        func effectiveFraction(_ grp: AgyQuotaGroup?) -> Double? {
-            guard let g = grp, !g.buckets.isEmpty else { return nil }
-            let fiveH = g.buckets.first { $0.window == "5h" }?.remaining_fraction
-            let weekly = g.buckets.first { $0.window == "weekly" }?.remaining_fraction
-            if let w = weekly, w <= 0 { return 0 }
-            if let f = fiveH, let w = weekly { return min(f, w) }
-            return fiveH ?? weekly ?? g.buckets.first?.remaining_fraction
-        }
+        let gWin = windowFractions(gemini)
+        let cWin = windowFractions(other)
 
-        let gFrac = effectiveFraction(gemini) ?? 1.0
-        let cFrac = effectiveFraction(other)
-        let worstFrac = min(gFrac, cFrac ?? 1.0)
+        let g5h = gWin.fiveH ?? gWin.weekly ?? 1.0
+        let g7d = gWin.weekly
 
         switch displayStyle {
         case .iconOnly:
-            return (worstFrac, "")
+            return (g5h, g7d, "")
+        case .minimal:
+            let eff = min(g5h, g7d ?? 1.0)
+            return (g5h, g7d, " \(formatPercent(eff * 100))")
         case .compact:
-            return (gFrac, " \(formatPercent(gFrac * 100))")
-        case .dual:
-            if let cf = cFrac {
-                return (worstFrac, " G \(formatPercent(gFrac * 100)) · C \(formatPercent(cf * 100))")
+            if let w = g7d, gWin.fiveH != nil {
+                return (g5h, w, " 5h \(formatPercent(g5h * 100)) · 7d \(formatPercent(w * 100))")
             }
-            return (gFrac, " G \(formatPercent(gFrac * 100))")
+            return (g5h, g7d, " \(formatPercent(g5h * 100))")
+        case .dual:
+            let gStr: String
+            if let f = gWin.fiveH, let w = gWin.weekly {
+                gStr = "G \(formatNumberOnly(f * 100))/\(formatNumberOnly(w * 100))%"
+            } else {
+                gStr = "G \(formatPercent(g5h * 100))"
+            }
+            if cWin.fiveH != nil || cWin.weekly != nil {
+                let cStr: String
+                if let cf = cWin.fiveH, let cw = cWin.weekly {
+                    cStr = "C \(formatNumberOnly(cf * 100))/\(formatNumberOnly(cw * 100))%"
+                } else {
+                    cStr = "C \(formatPercent((cWin.fiveH ?? cWin.weekly ?? 1.0) * 100))"
+                }
+                return (g5h, g7d, " \(gStr) · \(cStr)")
+            }
+            return (g5h, g7d, " \(gStr)")
         }
     }
 
     private func updateStatusButton() {
         guard let button = statusItem?.button else { return }
-        let (frac, text) = primaryFractionAndLabel()
-        let color = lastError != nil ? NSColor.systemRed : quotaColor(for: frac * 100)
+        let state = statusBarDisplayState()
+        let outerColor = lastError != nil ? NSColor.systemRed : quotaColor(for: state.outerFrac * 100)
+        let innerColor = state.innerFrac.map { lastError != nil ? NSColor.systemRed : quotaColor(for: $0 * 100) }
 
-        button.image = drawProgressRingImage(fraction: frac, color: color)
-        button.imagePosition = text.isEmpty ? .imageOnly : .imageLeading
+        button.image = drawDoubleProgressRingImage(
+            outerFraction: state.outerFrac,
+            outerColor: outerColor,
+            innerFraction: state.innerFrac,
+            innerColor: innerColor
+        )
+        button.imagePosition = state.text.isEmpty ? .imageOnly : .imageLeading
 
-        if text.isEmpty {
+        if state.text.isEmpty {
             button.title = ""
         } else {
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
                 .foregroundColor: NSColor.labelColor,
             ]
-            button.attributedTitle = NSAttributedString(string: text, attributes: attrs)
+            button.attributedTitle = NSAttributedString(string: state.text, attributes: attrs)
         }
 
         if let err = lastError {
             button.toolTip = "Antigravity Quota Bar - 错误: \(err)"
         } else {
-            button.toolTip = "Antigravity 实时额度（点击查看详情）"
+            button.toolTip = "Antigravity 实时额度（外环 5h · 内环 7d，点击查看详情）"
         }
     }
 
@@ -601,9 +672,10 @@ final class QuotaBarAppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         // Display style submenu
         let styleMenu = NSMenu()
         for (title, style) in [
-            ("简洁（圆环 + 百分比）", DisplayStyle.compact),
-            ("双组（G + C 百分比）", DisplayStyle.dual),
-            ("仅显示圆环图标", DisplayStyle.iconOnly),
+            ("5h + 每周双显（默认）", DisplayStyle.compact),
+            ("全组双显（G + C 的 5h/7d）", DisplayStyle.dual),
+            ("极简单数（仅显示较低值）", DisplayStyle.minimal),
+            ("仅显示双圆环图标", DisplayStyle.iconOnly),
         ] {
             let mi = NSMenuItem(title: title, action: #selector(selectStyle(_:)), keyEquivalent: "")
             mi.target = self
